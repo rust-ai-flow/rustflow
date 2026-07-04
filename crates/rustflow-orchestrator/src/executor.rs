@@ -58,6 +58,7 @@ impl StepExecutor for DefaultStepExecutor {
                     "model": response.model,
                     "usage": response.usage,
                     "stop_reason": response.stop_reason,
+                    "metadata": response.metadata,
                 })))
             }
             StepKind::Tool(config) => {
@@ -137,6 +138,53 @@ fn interpolate_json(value: &serde_json::Value, ctx: &Context) -> serde_json::Val
 mod tests {
     use super::*;
     use rustflow_core::types::StepId;
+    use rustflow_llm::error::{LlmError, Result as LlmResult};
+    use rustflow_llm::provider::{LlmProvider, ResponseStream};
+    use rustflow_llm::types::{
+        LlmCachePolicy, LlmExecutionMode, LlmResponse, LlmResponseMetadata, TokenUsage,
+    };
+
+    struct FakeLlmProvider {
+        metadata: Option<LlmResponseMetadata>,
+    }
+
+    impl FakeLlmProvider {
+        fn new(metadata: Option<LlmResponseMetadata>) -> Self {
+            Self { metadata }
+        }
+    }
+
+    #[async_trait]
+    impl LlmProvider for FakeLlmProvider {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        async fn complete(&self, request: &LlmRequest) -> LlmResult<LlmResponse> {
+            Ok(LlmResponse {
+                content: "hello from fake".to_string(),
+                model: request.model.clone(),
+                usage: Some(TokenUsage {
+                    input_tokens: 3,
+                    output_tokens: 4,
+                }),
+                stop_reason: Some("end_turn".to_string()),
+                metadata: self.metadata.clone(),
+            })
+        }
+
+        async fn stream(&self, _request: &LlmRequest) -> LlmResult<ResponseStream> {
+            Err(LlmError::StreamingNotSupported {
+                provider: "fake".to_string(),
+            })
+        }
+    }
+
+    fn test_executor(provider: FakeLlmProvider) -> DefaultStepExecutor {
+        let mut gateway = LlmGateway::new();
+        gateway.register(provider);
+        DefaultStepExecutor::new(Arc::new(gateway), Arc::new(ToolRegistry::new()))
+    }
 
     #[test]
     fn test_interpolate_prompt() {
@@ -228,5 +276,46 @@ mod tests {
         assert_eq!(result["count"], 42);
         assert_eq!(result["flag"], true);
         assert!(result["nothing"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_llm_step_output_includes_gateway_metadata() {
+        let executor = test_executor(FakeLlmProvider::new(None));
+        let step = Step::new_llm("summarize", "Summarize", "fake", "gpt-test", "hello");
+
+        let output = executor.execute(&step, &Context::new()).await.unwrap();
+        let json = output.inner();
+
+        assert_eq!(json["content"], "hello from fake");
+        assert_eq!(json["model"], "gpt-test");
+        assert_eq!(json["usage"]["input_tokens"], 3);
+        assert_eq!(json["stop_reason"], "end_turn");
+        assert_eq!(json["metadata"]["provider"], "fake");
+        assert_eq!(json["metadata"]["requested_model"], "gpt-test");
+        assert_eq!(json["metadata"]["effective_model"], "gpt-test");
+        assert_eq!(json["metadata"]["served_model"], "gpt-test");
+        assert_eq!(json["metadata"]["execution_mode"], "non_streaming");
+        assert_eq!(json["metadata"]["cache_policy"], "disabled");
+    }
+
+    #[tokio::test]
+    async fn test_llm_step_output_preserves_provider_metadata() {
+        let metadata = LlmResponseMetadata {
+            provider: "fake".to_string(),
+            requested_model: "alias-model".to_string(),
+            effective_model: "effective-model".to_string(),
+            served_model: "served-model".to_string(),
+            execution_mode: LlmExecutionMode::NonStreaming,
+            cache_policy: LlmCachePolicy::Disabled,
+        };
+        let executor = test_executor(FakeLlmProvider::new(Some(metadata)));
+        let step = Step::new_llm("summarize", "Summarize", "fake", "alias-model", "hello");
+
+        let output = executor.execute(&step, &Context::new()).await.unwrap();
+        let json = output.inner();
+
+        assert_eq!(json["metadata"]["requested_model"], "alias-model");
+        assert_eq!(json["metadata"]["effective_model"], "effective-model");
+        assert_eq!(json["metadata"]["served_model"], "served-model");
     }
 }
