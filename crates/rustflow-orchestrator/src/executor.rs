@@ -58,6 +58,7 @@ impl StepExecutor for DefaultStepExecutor {
                     "model": response.model,
                     "usage": response.usage,
                     "stop_reason": response.stop_reason,
+                    "metadata": response.metadata,
                 })))
             }
             StepKind::Tool(config) => {
@@ -137,6 +138,37 @@ fn interpolate_json(value: &serde_json::Value, ctx: &Context) -> serde_json::Val
 mod tests {
     use super::*;
     use rustflow_core::types::StepId;
+    use rustflow_llm::error::{LlmError, Result as LlmResult};
+    use rustflow_llm::provider::{LlmProvider, ResponseStream};
+    use rustflow_llm::types::{LlmResponse, TokenUsage};
+
+    struct FakeLlmProvider;
+
+    #[async_trait]
+    impl LlmProvider for FakeLlmProvider {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        async fn complete(&self, request: &LlmRequest) -> LlmResult<LlmResponse> {
+            Ok(LlmResponse {
+                content: "hello from llm".to_string(),
+                model: request.model.clone(),
+                usage: Some(TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 3,
+                }),
+                stop_reason: Some("end_turn".to_string()),
+                metadata: None,
+            })
+        }
+
+        async fn stream(&self, _request: &LlmRequest) -> LlmResult<ResponseStream> {
+            Err(LlmError::StreamingNotSupported {
+                provider: "fake".to_string(),
+            })
+        }
+    }
 
     #[test]
     fn test_interpolate_prompt() {
@@ -228,5 +260,28 @@ mod tests {
         assert_eq!(result["count"], 42);
         assert_eq!(result["flag"], true);
         assert!(result["nothing"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_llm_step_output_includes_response_metadata() {
+        let mut gateway = LlmGateway::new();
+        gateway.register(FakeLlmProvider);
+        let executor = DefaultStepExecutor::new(Arc::new(gateway), Arc::new(ToolRegistry::new()));
+        let step = Step::new_llm("summarise", "Summarise", "fake", "fake-model", "Say hello");
+
+        let output = executor.execute(&step, &Context::new()).await.unwrap();
+        let json = output.inner();
+
+        assert_eq!(json["content"], "hello from llm");
+        assert_eq!(json["model"], "fake-model");
+        assert_eq!(json["usage"]["input_tokens"], 7);
+        assert_eq!(json["usage"]["output_tokens"], 3);
+        assert_eq!(json["stop_reason"], "end_turn");
+        assert_eq!(json["metadata"]["provider"], "fake");
+        assert_eq!(json["metadata"]["requested_model"], "fake-model");
+        assert_eq!(json["metadata"]["effective_model"], "fake-model");
+        assert_eq!(json["metadata"]["served_model"], "fake-model");
+        assert_eq!(json["metadata"]["execution_mode"], "non_streaming");
+        assert_eq!(json["metadata"]["cache_policy"], "disabled");
     }
 }
