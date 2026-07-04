@@ -560,6 +560,12 @@ mod tests {
         std::env::temp_dir().join(format!("rustflow-run-store-test-{}", uuid::Uuid::new_v4()))
     }
 
+    fn persist_test_snapshot(store_path: &Path, snapshot: &PersistedRunRecord) {
+        RunStore::new(store_path.to_path_buf())
+            .persist(snapshot)
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn test_start_or_observe_run_creates_missing_run() {
         let state = AppState::new();
@@ -818,6 +824,118 @@ mod tests {
         assert_eq!(replay.events.len(), 1);
         assert_eq!(replay.events[0].run_id, second_run_id);
         assert_eq!(replay.events[0].seq, 0);
+
+        let _ = fs::remove_dir_all(store_path);
+    }
+
+    #[tokio::test]
+    async fn test_run_recovery_skips_invalid_persisted_records() {
+        let store_path = temp_run_store_path();
+        persist_test_snapshot(
+            &store_path,
+            &PersistedRunRecord {
+                agent_id: String::new(),
+                run_id: "run-empty-agent".to_string(),
+                next_seq: 0,
+                done: true,
+                events: vec![],
+            },
+        );
+        persist_test_snapshot(
+            &store_path,
+            &PersistedRunRecord {
+                agent_id: "agent-empty-run".to_string(),
+                run_id: String::new(),
+                next_seq: 0,
+                done: true,
+                events: vec![],
+            },
+        );
+        persist_test_snapshot(
+            &store_path,
+            &PersistedRunRecord {
+                agent_id: "agent-mismatched-run".to_string(),
+                run_id: "run-1".to_string(),
+                next_seq: 1,
+                done: true,
+                events: vec![crate::ws::WsEventEnvelope::new(
+                    "run-2".to_string(),
+                    0,
+                    WsEvent::WorkflowCompleted {
+                        outputs: serde_json::json!({}),
+                    },
+                )],
+            },
+        );
+        persist_test_snapshot(
+            &store_path,
+            &PersistedRunRecord {
+                agent_id: "agent-bad-seq".to_string(),
+                run_id: "run-bad-seq".to_string(),
+                next_seq: 2,
+                done: true,
+                events: vec![crate::ws::WsEventEnvelope::new(
+                    "run-bad-seq".to_string(),
+                    1,
+                    WsEvent::WorkflowCompleted {
+                        outputs: serde_json::json!({}),
+                    },
+                )],
+            },
+        );
+
+        let recovered_state = AppState::with_run_store_path(store_path.clone());
+
+        assert!(recovered_state.runs.read().await.is_empty());
+
+        let _ = fs::remove_dir_all(store_path);
+    }
+
+    #[tokio::test]
+    async fn test_run_recovery_marks_interrupted_run_failed_without_resuming() {
+        let store_path = temp_run_store_path();
+        persist_test_snapshot(
+            &store_path,
+            &PersistedRunRecord {
+                agent_id: "agent-1".to_string(),
+                run_id: "run-interrupted".to_string(),
+                next_seq: 1,
+                done: false,
+                events: vec![crate::ws::WsEventEnvelope::new(
+                    "run-interrupted".to_string(),
+                    0,
+                    WsEvent::StepStarted {
+                        step_id: "a".to_string(),
+                        step_name: "A".to_string(),
+                    },
+                )],
+            },
+        );
+
+        let recovered_state = AppState::with_run_store_path(store_path.clone());
+        let recovered = recovered_state.observe_run("agent-1").await.unwrap();
+
+        assert!(recovered.done);
+        assert_eq!(recovered.run_id, "run-interrupted");
+        assert_eq!(recovered.events.len(), 2);
+        assert_eq!(recovered.events[0].seq, 0);
+        assert_eq!(recovered.events[1].seq, 1);
+        assert!(matches!(
+            &recovered.events[1].event,
+            WsEvent::WorkflowFailed { error }
+                if error == "run interrupted before completion; active execution was not resumed"
+        ));
+
+        let runs = recovered_state.runs.read().await;
+        let record = runs.get("agent-1").unwrap();
+        assert!(record.done);
+        assert_eq!(record.next_seq, 2);
+
+        let repaired_snapshot_path = RunStore::new(store_path.clone()).path_for_agent("agent-1");
+        let repaired_snapshot: PersistedRunRecord =
+            serde_json::from_str(&fs::read_to_string(repaired_snapshot_path).unwrap()).unwrap();
+        assert!(repaired_snapshot.done);
+        assert_eq!(repaired_snapshot.next_seq, 2);
 
         let _ = fs::remove_dir_all(store_path);
     }
