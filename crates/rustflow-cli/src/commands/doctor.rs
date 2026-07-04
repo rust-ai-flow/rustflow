@@ -1,5 +1,6 @@
 use clap::Args;
 use crossterm::style::Stylize;
+use rustflow_tools::security::SecurityPolicy;
 
 /// Check system dependencies and configuration.
 #[derive(Args, Debug)]
@@ -7,11 +8,15 @@ pub struct DoctorArgs {
     /// Also run optional checks (Ollama, API keys, running server).
     #[arg(long)]
     pub full: bool,
+
+    /// Run read-only security posture checks without printing secret values.
+    #[arg(long)]
+    pub security: bool,
 }
 
 // ── Check result ──────────────────────────────────────────────────────────────
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Status {
     Ok,
     Warn,
@@ -110,16 +115,17 @@ fn check_rustflow() -> Check {
 }
 
 fn check_env_key(name: &str, provider: &str, url: &str) -> Check {
+    check_env_key_value(name, provider, url, std::env::var(name).ok().as_deref())
+}
+
+fn check_env_key_value(name: &str, provider: &str, url: &str, value: Option<&str>) -> Check {
     let label = format!("{name} env var");
-    match std::env::var(name) {
-        Ok(val) if !val.is_empty() => {
-            let masked = format!("{}…{}", &val[..6.min(val.len())], "*".repeat(8));
-            Check::ok(label, masked)
-        }
+    match value {
+        Some(val) if !val.is_empty() => Check::ok(label, "set"),
         _ => Check::warn(
             label,
             "not set",
-            format!("Required for {provider} — get a key at {url}"),
+            format!("Required for {provider}; get a key at {url}"),
         ),
     }
 }
@@ -174,6 +180,45 @@ fn check_dotenv() -> Check {
     }
 }
 
+fn check_run_store_dir() -> Check {
+    match std::env::var_os("RUSTFLOW_RUN_STORE_DIR") {
+        Some(path) if !path.is_empty() => Check::ok(
+            "Run store directory",
+            format!("custom: {}", std::path::PathBuf::from(path).display()),
+        ),
+        _ => Check::ok("Run store directory", "default: ./.rustflow/runs"),
+    }
+}
+
+fn check_default_shell_policy() -> Check {
+    let policy = SecurityPolicy::default();
+    if !policy.shell.enabled && !policy.shell.allow_shell_mode {
+        Check::ok("Shell execution", "disabled by default")
+    } else {
+        Check::warn(
+            "Shell execution",
+            "default policy is permissive",
+            "Review SecurityPolicy::default() before running untrusted workflows",
+        )
+    }
+}
+
+fn check_default_env_policy() -> Check {
+    let policy = SecurityPolicy::default();
+    if !policy.env.allow_all && policy.env.is_sensitive("OPENAI_API_KEY") {
+        Check::ok(
+            "Environment access",
+            "bulk reads disabled; sensitive keys redacted",
+        )
+    } else {
+        Check::warn(
+            "Environment access",
+            "default policy may expose environment values",
+            "Review EnvPolicy defaults before running untrusted workflows",
+        )
+    }
+}
+
 // ── Render ────────────────────────────────────────────────────────────────────
 
 fn print_check(c: &Check) {
@@ -204,17 +249,20 @@ pub async fn execute(args: DoctorArgs) -> anyhow::Result<()> {
     println!("  {}  RustFlow Doctor", "⚕".bold());
     println!();
 
-    let mut checks: Vec<Check> = vec![
-        check_rustc(),
-        check_cargo(),
-        check_rustflow(),
-        check_dotenv(),
-    ];
+    let mut checks: Vec<Check> = if args.security {
+        Vec::new()
+    } else {
+        vec![
+            check_rustc(),
+            check_cargo(),
+            check_rustflow(),
+            check_dotenv(),
+        ]
+    };
 
-    if args.full {
-        println!("  {}  Running full checks...\n", "·".dark_grey());
+    if args.security {
+        println!("  {}  Running security checks...\n", "·".dark_grey());
 
-        // LLM provider env vars
         checks.push(check_env_key(
             "OPENAI_API_KEY",
             "OpenAI",
@@ -225,6 +273,28 @@ pub async fn execute(args: DoctorArgs) -> anyhow::Result<()> {
             "Anthropic",
             "https://console.anthropic.com",
         ));
+        checks.push(check_dotenv());
+        checks.push(check_run_store_dir());
+        checks.push(check_default_shell_policy());
+        checks.push(check_default_env_policy());
+    }
+
+    if args.full {
+        println!("  {}  Running full checks...\n", "·".dark_grey());
+
+        if !args.security {
+            // LLM provider env vars
+            checks.push(check_env_key(
+                "OPENAI_API_KEY",
+                "OpenAI",
+                "https://platform.openai.com/api-keys",
+            ));
+            checks.push(check_env_key(
+                "ANTHROPIC_API_KEY",
+                "Anthropic",
+                "https://console.anthropic.com",
+            ));
+        }
 
         // Network checks
         checks.push(check_ollama().await);
@@ -253,10 +323,10 @@ pub async fn execute(args: DoctorArgs) -> anyhow::Result<()> {
                 warns
             );
         }
-        if !args.full {
+        if !args.full && !args.security {
             println!();
             println!(
-                "  {}  Run `rustflow doctor --full` for provider and server checks.",
+                "  {}  Run `rustflow doctor --full` for provider/server checks, or `rustflow doctor --security` for security checks.",
                 "·".dark_grey()
             );
         }
@@ -264,4 +334,37 @@ pub async fn execute(args: DoctorArgs) -> anyhow::Result<()> {
 
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_key_check_never_prints_secret_prefix() {
+        let check = check_env_key_value(
+            "OPENAI_API_KEY",
+            "OpenAI",
+            "https://platform.openai.com/api-keys",
+            Some("sk-test-secret-value"),
+        );
+
+        assert_eq!(check.status, Status::Ok);
+        assert_eq!(check.detail, "set");
+        assert!(!check.detail.contains("sk-test"));
+        assert!(!check.detail.contains("secret"));
+    }
+
+    #[test]
+    fn env_key_check_reports_missing_without_secret_hint() {
+        let check = check_env_key_value(
+            "ANTHROPIC_API_KEY",
+            "Anthropic",
+            "https://console.anthropic.com",
+            None,
+        );
+
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(check.detail, "not set");
+    }
 }

@@ -209,6 +209,8 @@ rustflow playground --allow-shell
 
 ### `rustflow doctor`
 
+`rustflow doctor --full` 检查 provider 和服务器连通性。`rustflow doctor --security` 输出只读安全状态摘要，且不会打印 API key 前缀或密钥值。
+
 ```
   ⚕  RustFlow Doctor
 
@@ -216,7 +218,8 @@ rustflow playground --allow-shell
   [✓] rustflow binary       v0.1.0
   [✓] .env file             found in current directory
   [✓] Ollama                v0.5.1 at localhost:11434
-  [!] OPENAI_API_KEY        not set → platform.openai.com
+  [!] OPENAI_API_KEY        not set
+  [✓] ANTHROPIC_API_KEY     set
   [✓] RustFlow server       running v0.1.0 at localhost:18790
 ```
 
