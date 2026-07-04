@@ -207,7 +207,7 @@ rustflow playground --allow-shell
 
 File tools are sandboxed to the current working directory unless a custom `SecurityPolicy` supplies explicit `allowed_dirs`.
 
-See [docs/security.md](docs/security.md) for the current file, network, shell, environment, and WASM plugin boundaries.
+See [docs/security.md](docs/security.md) for the current file, network, shell, environment, and WASM plugin boundaries. Use [docs/dependency-risk.md](docs/dependency-risk.md) when reviewing high-risk dependency upgrades.
 
 ### `rustflow doctor`
 
@@ -499,6 +499,8 @@ cargo run -- doctor --full      # Check dev environment
 cargo run -- serve              # Start server on :18790
 cargo run -- playground         # Start server + open Playground
 ```
+
+Dependency upgrade reviews should start with [docs/dependency-risk.md](docs/dependency-risk.md).
 
 ---
 
