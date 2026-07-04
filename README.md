@@ -211,6 +211,8 @@ See [docs/security.md](docs/security.md) for the current file, network, shell, e
 
 ### `rustflow doctor`
 
+`rustflow doctor --full` checks provider/server reachability. `rustflow doctor --security` prints a read-only security posture summary and never prints API key prefixes or secret values.
+
 ```
   ⚕  RustFlow Doctor
 
@@ -218,7 +220,8 @@ See [docs/security.md](docs/security.md) for the current file, network, shell, e
   [✓] rustflow binary       v0.1.0
   [✓] .env file             found in current directory
   [✓] Ollama                v0.5.1 at localhost:11434
-  [!] OPENAI_API_KEY        not set → platform.openai.com
+  [!] OPENAI_API_KEY        not set
+  [✓] ANTHROPIC_API_KEY     set
   [✓] RustFlow server       running v0.1.0 at localhost:18790
 ```
 

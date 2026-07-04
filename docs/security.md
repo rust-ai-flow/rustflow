@@ -66,6 +66,16 @@ The `env` tool uses `SecurityPolicy.env` / `EnvPolicy`.
   case-insensitively when they contain patterns such as `KEY`, `SECRET`,
   `PASSWORD`, `PASSWD`, `TOKEN`, `CREDENTIAL`, or `PRIVATE`.
 
+## Security Doctor
+
+`rustflow doctor --security` is a read-only posture check for local
+configuration. It reports whether provider API key variables are set, whether a
+`.env` file exists in the current directory, which run-store directory is in
+use, and whether default shell and environment policies remain restrictive.
+
+The command reports API keys as `set` or `not set` only. It does not print key
+prefixes, masked key fragments, prompt content, or environment variable values.
+
 ## WASM Plugins
 
 `PluginLoader::load_file` reads the supplied `.wasm` path and loads the bytes
