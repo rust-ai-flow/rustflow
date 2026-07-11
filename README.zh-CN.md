@@ -281,11 +281,13 @@ rustflow playground
 
 #### `/agents/{id}/observe` — 重连已有运行
 
-协议与 `/stream` 完全相同。先回放已产生的所有事件，再持续推送直到工作流结束。若服务端没有该 Agent 的活跃运行，立即返回 `workflow_failed`。
+协议与 `/stream` 完全相同。默认先回放已产生的所有事件，再持续推送直到工作流结束。传入 `?since_seq=N` 时，只回放 `seq > N` 的事件，然后继续接 live 事件。服务端也会为最近运行保留 best-effort 本地磁盘 replay snapshot，因此进程重启后仍可观察已完成运行。若服务端没有该 Agent 的活跃、已完成或已恢复运行，立即返回 `workflow_failed`。
 
 ```
 适用场景：页面刷新、网络断线后重连。
 ```
+
+持久 replay 只属于单个服务进程/运行目录。默认快照保存在 `./.rustflow/runs`；可用 `RUSTFLOW_RUN_STORE_DIR` 指定其他目录。这只是事件 replay 的 best-effort 本地磁盘恢复：不是分布式 durable execution，不会在重启后恢复仍在执行的 workflow。`since_seq` 只过滤回放事件，不是执行 checkpoint。
 
 **事件类型速查：**
 
@@ -334,7 +336,7 @@ for await (const event of client.stream(id, { vars: {} })) {
 }
 
 // 重连进行中的任务（如页面刷新后）
-for await (const event of client.observe(id)) {
+for await (const event of client.observe(id, { sinceSeq: 12 })) {
   console.log(event.type);
 }
 ```
@@ -350,7 +352,7 @@ for await (const event of client.observe(id)) {
 | `deleteAgent(id)` | `DELETE /agents/:id` |
 | `runAgent(id, vars?)` | `POST /agents/:id/run` — 同步等待 |
 | `stream(id, options?)` | `WS /agents/:id/stream` — 异步生成器 |
-| `observe(id, options?)` | `WS /agents/:id/observe` — 异步生成器，用于重连 |
+| `observe(id, options?)` | `WS /agents/:id/observe` — 异步生成器，用于重连；支持 `sinceSeq` 回放游标 |
 | `createFromYaml(yaml)` | `POST /playground/agents` |
 
 `stream()` 和 `observe()` 均返回 `AsyncGenerator<WsEvent, WorkflowCompletedEvent | WorkflowFailedEvent>`。

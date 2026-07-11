@@ -55,6 +55,11 @@ export interface StreamOptions {
   onEvent?: (event: WsEvent) => void;
 }
 
+export interface ObserveOptions extends Pick<StreamOptions, "onEvent"> {
+  /** Replay only events with seq greater than this already-seen event seq. */
+  sinceSeq?: number;
+}
+
 // ── Main client ───────────────────────────────────────────────────────────────
 
 export class RustFlowClient {
@@ -191,9 +196,14 @@ export class RustFlowClient {
    */
   observe(
     id: string,
-    options: Pick<StreamOptions, "onEvent"> = {},
+    options: ObserveOptions = {},
   ): AsyncGenerator<WsEvent, WorkflowCompletedEvent | WorkflowFailedEvent> {
-    const url = `${this.wsBaseUrl}/agents/${encodeURIComponent(id)}/observe`;
+    const params = new URLSearchParams();
+    if (options.sinceSeq !== undefined) {
+      params.set("since_seq", String(options.sinceSeq));
+    }
+    const query = params.toString();
+    const url = `${this.wsBaseUrl}/agents/${encodeURIComponent(id)}/observe${query ? `?${query}` : ""}`;
     return this.openWsStream(url, {}, options.onEvent);
   }
 

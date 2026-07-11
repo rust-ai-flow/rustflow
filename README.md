@@ -286,13 +286,13 @@ The attached client receives the same `run_id` as the original run. When a compl
 
 #### `/agents/{id}/observe` — Reconnect to an ongoing or recent run
 
-Same envelope protocol as `/stream`. Replays all events currently held in memory for the agent run, then streams live until the workflow finishes. The server also keeps a best-effort local-disk replay snapshot for recent runs, so completed runs can be observed again after a process restart. If no active, completed, or recovered run exists, returns `workflow_failed` immediately.
+Same envelope protocol as `/stream`. Replays all events currently held in memory for the agent run, then streams live until the workflow finishes. Pass `?since_seq=N` to replay only events with `seq > N` before attaching to live events. The server also keeps a best-effort local-disk replay snapshot for recent runs, so completed runs can be observed again after a process restart. If no active, completed, or recovered run exists, returns `workflow_failed` immediately.
 
 ```
 Use this endpoint to reconnect after a page refresh or network drop.
 ```
 
-Persistent replay is local to one server process/runtime directory. By default snapshots are stored under `./.rustflow/runs`; set `RUSTFLOW_RUN_STORE_DIR` to use a different directory. This is best-effort local-disk recovery for event replay only: it is not crash-atomic distributed durable execution, does not resume active workflow execution after restart, and clients cannot request replay from a specific `seq` offset.
+Persistent replay is local to one server process/runtime directory. By default snapshots are stored under `./.rustflow/runs`; set `RUSTFLOW_RUN_STORE_DIR` to use a different directory. This is best-effort local-disk recovery for event replay only: it is not crash-atomic distributed durable execution and does not resume active workflow execution after restart. The `since_seq` cursor only filters replayed events; it is not an execution checkpoint.
 
 **Envelope fields:**
 
@@ -351,7 +351,7 @@ for await (const event of client.stream(id, { vars: {} })) {
 }
 
 // Reconnect to an ongoing run (e.g. after page refresh)
-for await (const event of client.observe(id)) {
+for await (const event of client.observe(id, { sinceSeq: 12 })) {
   console.log(event.type);
 }
 ```
@@ -367,7 +367,7 @@ for await (const event of client.observe(id)) {
 | `deleteAgent(id)` | `DELETE /agents/:id` |
 | `runAgent(id, vars?)` | `POST /agents/:id/run` — blocking |
 | `stream(id, options?)` | `WS /agents/:id/stream` — async generator |
-| `observe(id, options?)` | `WS /agents/:id/observe` — async generator, reconnect |
+| `observe(id, options?)` | `WS /agents/:id/observe` — async generator, reconnect; supports `sinceSeq` replay cursor |
 | `createFromYaml(yaml)` | `POST /playground/agents` |
 
 `stream()` and `observe()` both return `AsyncGenerator<WsEvent, WorkflowCompletedEvent | WorkflowFailedEvent>`.
