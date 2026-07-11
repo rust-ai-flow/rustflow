@@ -138,6 +138,25 @@ const terminal = await (async () => {
 | `vars` | `Record<string, unknown>` | Input variables |
 | `onEvent` | `(event: WsEvent) => void` | Called for every event (alternative to the generator) |
 
+#### `client.observe(id, options?)` → `AsyncGenerator<WsEvent>`
+
+Attaches to an existing active or recently completed run without starting a new
+execution. By default it replays all retained events, then streams live events.
+Pass `sinceSeq` to replay only events with `seq > sinceSeq`.
+
+```ts
+for await (const event of client.observe("agent-id", { sinceSeq: 12 })) {
+  console.log(event.type);
+}
+```
+
+`ObserveOptions`:
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `sinceSeq` | `number` | Already-seen event sequence; only newer events are replayed |
+| `onEvent` | `(event: WsEvent) => void` | Called for every event (alternative to the generator) |
+
 ---
 
 ### Playground

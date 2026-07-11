@@ -22,6 +22,46 @@ function fetchMock(): jest.MockedFunction<AnyFn> {
   return global.fetch as jest.MockedFunction<AnyFn>;
 }
 
+const constructedWsUrls: string[] = [];
+
+class MockWebSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+
+  constructor(url: string) {
+    constructedWsUrls.push(url);
+    setTimeout(() => {
+      this.onopen?.();
+      this.onmessage?.({
+        data: JSON.stringify({ type: "workflow_failed", error: "done" }),
+      });
+    }, 0);
+  }
+
+  send(_message: string): void {}
+  close(): void {}
+}
+
+async function captureWsUrl(
+  generator: AsyncGenerator<WsEvent, unknown>,
+): Promise<string> {
+  const original = (global as Record<string, unknown>)["WebSocket"];
+  constructedWsUrls.length = 0;
+  (global as Record<string, unknown>)["WebSocket"] = MockWebSocket;
+  try {
+    await generator.next();
+    return constructedWsUrls[0];
+  } finally {
+    if (original === undefined) {
+      delete (global as Record<string, unknown>)["WebSocket"];
+    } else {
+      (global as Record<string, unknown>)["WebSocket"] = original;
+    }
+  }
+}
+
 // ── RustFlowClient: HTTP methods ──────────────────────────────────────────────
 
 describe("RustFlowClient", () => {
@@ -158,6 +198,20 @@ describe("RustFlowClient", () => {
     await c.health();
     const url = fetchMock().mock.calls[0][0] as string;
     expect(url).toContain("localhost:18790");
+  });
+
+  test("stream() preserves proxied wsBaseUrl path and encodes agent id", async () => {
+    const c = new RustFlowClient({ wsBaseUrl: "wss://host/api/rustflow/" });
+    const url = await captureWsUrl(c.stream("agent/a b"));
+
+    expect(url).toBe("wss://host/api/rustflow/agents/agent%2Fa%20b/stream");
+  });
+
+  test("observe() appends sinceSeq without dropping proxied wsBaseUrl path", async () => {
+    const c = new RustFlowClient({ wsBaseUrl: "wss://host/api/rustflow/" });
+    const url = await captureWsUrl(c.observe("agent/a b", { sinceSeq: 3 }));
+
+    expect(url).toBe("wss://host/api/rustflow/agents/agent%2Fa%20b/observe?since_seq=3");
   });
 });
 

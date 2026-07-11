@@ -272,11 +272,32 @@ impl AppState {
     /// Holding the read lock across both operations guarantees no events are
     /// missed between the snapshot and the subscription.
     pub async fn observe_run(&self, agent_id: &str) -> Option<RunSubscription> {
+        self.observe_run_since(agent_id, None).await
+    }
+
+    /// Atomically snapshot events after `since_seq` and subscribe to future ones.
+    ///
+    /// `since_seq` is an already-seen sequence number. When present, replay only
+    /// includes events whose `seq` is greater than it.
+    pub async fn observe_run_since(
+        &self,
+        agent_id: &str,
+        since_seq: Option<u64>,
+    ) -> Option<RunSubscription> {
         let store = self.runs.read().await;
         let record = store.get(agent_id)?;
+        let events = match since_seq {
+            Some(seq) => record
+                .events
+                .iter()
+                .filter(|event| event.seq > seq)
+                .cloned()
+                .collect(),
+            None => record.events.clone(),
+        };
         Some(RunSubscription {
             run_id: record.run_id.clone(),
-            events: record.events.clone(),
+            events,
             done: record.done,
             receiver: record.sender.subscribe(),
         })
@@ -694,6 +715,117 @@ mod tests {
         assert_eq!(replay.events[0].seq, 0);
         assert_eq!(replay.events[1].run_id, first_live.run_id);
         assert_eq!(replay.events[1].seq, 1);
+    }
+
+    #[tokio::test]
+    async fn test_observe_run_since_replays_only_newer_events() {
+        let state = AppState::new();
+        let _ = state.start_or_observe_run("agent-1".to_string()).await;
+
+        state
+            .emit_run_event(
+                "agent-1",
+                WsEvent::StepStarted {
+                    step_id: "a".to_string(),
+                    step_name: "A".to_string(),
+                },
+            )
+            .await;
+        state
+            .emit_run_event(
+                "agent-1",
+                WsEvent::StepSucceeded {
+                    step_id: "a".to_string(),
+                    step_name: "A".to_string(),
+                    elapsed_ms: 10,
+                    output: serde_json::json!({ "ok": true }),
+                },
+            )
+            .await;
+        state
+            .finish_run(
+                "agent-1",
+                WsEvent::WorkflowCompleted {
+                    outputs: serde_json::json!({ "a": { "ok": true } }),
+                },
+            )
+            .await;
+
+        let replay = state.observe_run_since("agent-1", Some(0)).await.unwrap();
+
+        assert!(replay.done);
+        assert_eq!(replay.events.len(), 2);
+        assert_eq!(replay.events[0].seq, 1);
+        assert_eq!(replay.events[1].seq, 2);
+        assert!(matches!(
+            &replay.events[1].event,
+            WsEvent::WorkflowCompleted { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_observe_run_since_past_end_replays_empty_history() {
+        let state = AppState::new();
+        let _ = state.start_or_observe_run("agent-1".to_string()).await;
+        state
+            .emit_run_event(
+                "agent-1",
+                WsEvent::StepStarted {
+                    step_id: "a".to_string(),
+                    step_name: "A".to_string(),
+                },
+            )
+            .await;
+
+        let replay = state.observe_run_since("agent-1", Some(99)).await.unwrap();
+
+        assert!(!replay.done);
+        assert!(replay.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_observe_run_since_recovered_completed_run() {
+        let store_path = temp_run_store_path();
+        let state = AppState::with_run_store_path(store_path.clone());
+        let run_id = match state.start_or_observe_run("agent-1".to_string()).await {
+            RunStart::Started(subscription) => subscription.run_id,
+            RunStart::Existing(_) => panic!("missing run should be started"),
+        };
+        state
+            .emit_run_event(
+                "agent-1",
+                WsEvent::StepStarted {
+                    step_id: "a".to_string(),
+                    step_name: "A".to_string(),
+                },
+            )
+            .await;
+        state
+            .finish_run(
+                "agent-1",
+                WsEvent::WorkflowCompleted {
+                    outputs: serde_json::json!({ "a": "done" }),
+                },
+            )
+            .await;
+
+        let recovered_state = AppState::with_run_store_path(store_path.clone());
+        let replay = recovered_state
+            .observe_run_since("agent-1", Some(0))
+            .await
+            .unwrap();
+
+        assert!(replay.done);
+        assert_eq!(replay.run_id, run_id);
+        assert_eq!(replay.events.len(), 1);
+        assert_eq!(replay.events[0].run_id, run_id);
+        assert_eq!(replay.events[0].seq, 1);
+        assert!(matches!(
+            &replay.events[0].event,
+            WsEvent::WorkflowCompleted { .. }
+        ));
+
+        let _ = fs::remove_dir_all(store_path);
     }
 
     #[tokio::test]
