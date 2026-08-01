@@ -18,6 +18,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/agents", get(handlers::list_agents))
         .route("/agents/{id}", get(handlers::get_agent))
         .route("/agents/{id}", delete(handlers::delete_agent))
+        .route(
+            "/agents/{id}/capabilities",
+            get(handlers::get_agent_capabilities),
+        )
         // Agent execution (REST)
         .route("/agents/{id}/run", post(handlers::run_agent))
         // Agent execution (WebSocket streaming)
