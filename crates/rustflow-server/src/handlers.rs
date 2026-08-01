@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use rustflow_core::agent::Agent;
 use rustflow_core::context::Context;
-use rustflow_core::step::Step;
+use rustflow_core::step::{Step, StepKind};
 use rustflow_core::types::{AgentId, Value};
 use rustflow_orchestrator::{DefaultStepExecutor, Scheduler};
 
@@ -52,6 +52,20 @@ pub struct RunAgentRequest {
     /// Optional input variables to inject into the execution context.
     #[serde(default)]
     pub vars: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AgentCapabilities {
+    pub agent_id: String,
+    pub step_count: usize,
+    pub tools: Vec<String>,
+    pub llm_models: Vec<LlmCapability>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LlmCapability {
+    pub provider: String,
+    pub model: String,
 }
 
 // ── Handlers ─────────────────────────────────────────────────────────────────
@@ -102,6 +116,41 @@ pub async fn get_agent(
     Ok(Json(
         serde_json::to_value(&agent).map_err(|e| ApiError::Internal(e.to_string()))?,
     ))
+}
+
+/// GET /agents/:id/capabilities — List the external capabilities used by an agent.
+pub async fn get_agent_capabilities(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AgentCapabilities>> {
+    let agent_id = AgentId::new(&id);
+    let agent = state
+        .get_agent(&agent_id)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("agent '{id}' not found")))?;
+
+    let mut tools = Vec::new();
+    let mut llm_models = Vec::new();
+    for step in &agent.steps {
+        match &step.kind {
+            StepKind::Tool(config) => tools.push(config.tool.clone()),
+            StepKind::Llm(config) => llm_models.push(LlmCapability {
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+            }),
+        }
+    }
+    tools.sort();
+    tools.dedup();
+    llm_models.sort();
+    llm_models.dedup();
+
+    Ok(Json(AgentCapabilities {
+        agent_id: id,
+        step_count: agent.steps.len(),
+        tools,
+        llm_models,
+    }))
 }
 
 /// DELETE /agents/:id — Delete an agent.
@@ -184,6 +233,64 @@ mod tests {
     use rustflow_core::circuit_breaker::{CbState, CircuitBreakerConfig, CircuitBreakerRegistry};
     use rustflow_llm::LlmGateway;
     use rustflow_tools::ToolRegistry;
+
+    #[tokio::test]
+    async fn test_get_agent_capabilities_lists_unique_external_dependencies() {
+        let state = AppState::new();
+        let agent = Agent::with_id(
+            "capability-test",
+            "Capability Test",
+            vec![
+                Step::new_tool(
+                    "fetch",
+                    "Fetch",
+                    "http",
+                    serde_json::json!({"secret": "hidden"}),
+                ),
+                Step::new_tool(
+                    "fetch-again",
+                    "Fetch Again",
+                    "http",
+                    serde_json::Value::Null,
+                ),
+                Step::new_llm(
+                    "summarize",
+                    "Summarize",
+                    "openai",
+                    "gpt-4.1",
+                    "private prompt",
+                ),
+            ],
+        );
+        state.upsert_agent(agent).await;
+
+        let Json(capabilities) =
+            get_agent_capabilities(State(state), Path("capability-test".to_string()))
+                .await
+                .unwrap();
+
+        assert_eq!(capabilities.agent_id, "capability-test");
+        assert_eq!(capabilities.step_count, 3);
+        assert_eq!(capabilities.tools, vec!["http"]);
+        assert_eq!(
+            capabilities.llm_models,
+            vec![LlmCapability {
+                provider: "openai".to_string(),
+                model: "gpt-4.1".to_string(),
+            }]
+        );
+        let json = serde_json::to_string(&capabilities).unwrap();
+        assert!(!json.contains("private prompt"));
+        assert!(!json.contains("hidden"));
+    }
+
+    #[tokio::test]
+    async fn test_get_agent_capabilities_returns_not_found() {
+        let result =
+            get_agent_capabilities(State(AppState::new()), Path("missing".to_string())).await;
+
+        assert!(matches!(result, Err(ApiError::NotFound(_))));
+    }
 
     #[tokio::test]
     async fn test_run_agent_uses_state_circuit_breaker_registry() {

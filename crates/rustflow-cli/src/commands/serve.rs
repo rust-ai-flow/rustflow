@@ -32,6 +32,11 @@ pub async fn execute(args: ServeArgs) -> anyhow::Result<()> {
     println!("  {}  {:<8} /agents", "·".dark_grey(), "GET");
     println!("  {}  {:<8} /agents/:id", "·".dark_grey(), "GET");
     println!("  {}  {:<8} /agents/:id", "·".dark_grey(), "DELETE");
+    println!(
+        "  {}  {:<8} /agents/:id/capabilities",
+        "·".dark_grey(),
+        "GET"
+    );
     println!("  {}  {:<8} /agents/:id/run", "·".dark_grey(), "POST");
     println!("  {}  {:<8} /agents/:id/stream", "·".dark_grey(), "WS");
     println!("  {}  {:<8} /agents/:id/observe", "·".dark_grey(), "WS");
