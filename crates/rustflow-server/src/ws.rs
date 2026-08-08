@@ -246,12 +246,21 @@ async fn run_socket(
 
     // 1. Read the start message (vars only matter for new runs).
     let start: StartMessage = match socket.recv().await {
-        Some(Ok(Message::Text(text))) => serde_json::from_str(&text).unwrap_or_default(),
+        Some(Ok(Message::Text(text))) => match parse_start_message(&text) {
+            Ok(start) => start,
+            Err(error) => {
+                send_start_error(&mut socket, error).await?;
+                return Ok(());
+            }
+        },
         Some(Ok(Message::Close(_))) | None => {
             info!(agent_id = %id, "client disconnected before sending start message");
             return Ok(());
         }
-        Some(Ok(_)) => StartMessage::default(),
+        Some(Ok(_)) => {
+            send_start_error(&mut socket, "start message must be a JSON text frame").await?;
+            return Ok(());
+        }
         Some(Err(e)) => return Err(e.into()),
     };
 
@@ -313,6 +322,25 @@ async fn run_socket(
     .await?;
 
     info!(agent_id = %id, "WebSocket session closed");
+    Ok(())
+}
+
+fn parse_start_message(text: &str) -> Result<StartMessage, &'static str> {
+    serde_json::from_str(text).map_err(|_| "invalid start message: expected {\"vars\": {...}}")
+}
+
+async fn send_start_error(
+    socket: &mut WebSocket,
+    error: impl Into<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let msg = serde_json::to_string(&WsEventEnvelope::new(
+        uuid::Uuid::new_v4().to_string(),
+        0,
+        WsEvent::WorkflowFailed {
+            error: error.into(),
+        },
+    ))?;
+    socket.send(Message::Text(msg.into())).await?;
     Ok(())
 }
 
@@ -642,15 +670,31 @@ mod tests {
     #[test]
     fn test_start_message_deserializes_with_vars() {
         let json = r#"{"vars": {"topic": "Rust", "lang": "en"}}"#;
-        let msg: StartMessage = serde_json::from_str(json).unwrap();
+        let msg = parse_start_message(json).unwrap();
         assert_eq!(msg.vars.len(), 2);
         assert_eq!(msg.vars["topic"], "Rust");
     }
 
     #[test]
     fn test_start_message_deserializes_empty() {
-        let msg: StartMessage = serde_json::from_str("{}").unwrap();
+        let msg = parse_start_message("{}").unwrap();
         assert!(msg.vars.is_empty());
+    }
+
+    #[test]
+    fn test_start_message_rejects_invalid_json() {
+        assert!(parse_start_message(r#"{"vars": "#).is_err());
+    }
+
+    #[test]
+    fn test_start_message_rejects_non_object_vars() {
+        assert!(parse_start_message(r#"{"vars": ["not", "an", "object"]}"#).is_err());
+    }
+
+    #[test]
+    fn test_start_message_ignores_unknown_fields() {
+        let msg = parse_start_message(r#"{"vars": {"topic": "Rust"}, "future": true}"#).unwrap();
+        assert_eq!(msg.vars["topic"], "Rust");
     }
 
     #[test]
